@@ -1,0 +1,165 @@
+package com.example.btvolume
+
+import android.Manifest
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothManager
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.os.Build
+import android.os.Bundle
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
+
+private val Mist = Color(0xFFEEF1F6)
+private val Ink = Color(0xFF1B2233)
+private val Slate = Color(0xFF6B7490)
+private val Ultra = Color(0xFF3B4BDB)
+private val Sage = Color(0xFF2F9E7A)
+
+private data class Dev(val address: String, val name: String)
+
+class MainActivity : ComponentActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContent { Root() }
+    }
+}
+
+private fun neededPermissions(): Array<String> = buildList {
+    if (Build.VERSION.SDK_INT >= 31) add(Manifest.permission.BLUETOOTH_CONNECT)
+    if (Build.VERSION.SDK_INT >= 33) add(Manifest.permission.POST_NOTIFICATIONS)
+}.toTypedArray()
+
+private fun hasPermissions(ctx: Context) = neededPermissions().all {
+    ContextCompat.checkSelfPermission(ctx, it) == PackageManager.PERMISSION_GRANTED
+}
+
+private fun startService(ctx: Context) =
+    ContextCompat.startForegroundService(ctx, Intent(ctx, BtVolumeService::class.java))
+
+@Composable
+private fun Root() {
+    val ctx = LocalContext.current
+    var granted by remember { mutableStateOf(hasPermissions(ctx)) }
+    val launcher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        granted = hasPermissions(ctx)
+    }
+    LaunchedEffect(granted) { if (granted) startService(ctx) }
+
+    MaterialTheme(
+        colorScheme = lightColorScheme(primary = Ultra, background = Mist, surface = Color.White, onSurface = Ink)
+    ) {
+        Surface(color = Mist, modifier = Modifier.fillMaxSize()) {
+            if (!granted) Onboarding { launcher.launch(neededPermissions()) } else DeviceList()
+        }
+    }
+}
+
+@Composable
+private fun Onboarding(onAllow: () -> Unit) {
+    Column(Modifier.fillMaxSize().padding(28.dp), verticalArrangement = Arrangement.Center) {
+        Text("Quieter than the lowest step", fontSize = 34.sp, fontWeight = FontWeight.Light, color = Ink, lineHeight = 40.sp)
+        Spacer(Modifier.height(12.dp))
+        Text("Allow Bluetooth access to see your devices and set a volume for each one.", color = Slate)
+        Spacer(Modifier.height(24.dp))
+        Button(onClick = onAllow) { Text("Allow access") }
+    }
+}
+
+@SuppressLint("MissingPermission")
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun DeviceList() {
+    val ctx = LocalContext.current
+    val am = remember { ctx.getSystemService(AudioManager::class.java) }
+    var connected by remember { mutableStateOf(Bt.connected(am).map { it.address }.toSet()) }
+    DisposableEffect(Unit) {
+        val cb = object : AudioDeviceCallback() {
+            override fun onAudioDevicesAdded(a: Array<out AudioDeviceInfo>) { connected = Bt.connected(am).map { it.address }.toSet() }
+            override fun onAudioDevicesRemoved(r: Array<out AudioDeviceInfo>) { connected = Bt.connected(am).map { it.address }.toSet() }
+        }
+        am.registerAudioDeviceCallback(cb, null)
+        onDispose { am.unregisterAudioDeviceCallback(cb) }
+    }
+
+    val bonded = remember {
+        ctx.getSystemService(BluetoothManager::class.java).adapter?.bondedDevices
+            ?.map { Dev(it.address, it.name ?: it.address) }.orEmpty()
+    }
+    val devices = bonded.sortedByDescending { it.address in connected }
+    val values = remember { mutableStateMapOf<String, Float>().apply { bonded.forEach { put(it.address, Store.get(ctx, it.address)) } } }
+    var selected by remember { mutableStateOf<Dev?>(null) }
+
+    LazyColumn(Modifier.fillMaxSize().statusBarsPadding(), contentPadding = PaddingValues(24.dp)) {
+        item {
+            Text("Bluetooth volume", fontSize = 34.sp, fontWeight = FontWeight.Light, color = Ink)
+            Spacer(Modifier.height(4.dp))
+            Text("Set an extra reduction for each device.", color = Slate)
+            Spacer(Modifier.height(20.dp))
+        }
+        if (devices.isEmpty()) item { Text("No paired Bluetooth devices. Pair one in Android settings, then reopen the app.", color = Slate) }
+        items(devices, key = { it.address }) { d ->
+            val db = values[d.address] ?: 0f
+            Row(
+                Modifier.fillMaxWidth().clickable { selected = d }.padding(vertical = 18.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text(d.name, fontSize = 18.sp, fontWeight = FontWeight.Medium, color = Ink)
+                    val on = d.address in connected
+                    Text(if (on) "Connected" else "Not connected", color = if (on) Sage else Slate, fontSize = 14.sp)
+                }
+                Text(if (db == 0f) "Off" else "${"%.1f".format(db)} dB", fontSize = 28.sp, fontWeight = FontWeight.Light, color = if (db == 0f) Slate else Ultra)
+            }
+            HorizontalDivider(color = Slate.copy(alpha = 0.2f))
+        }
+    }
+
+    selected?.let { d ->
+        ModalBottomSheet(onDismissRequest = { selected = null }, containerColor = Color.White) {
+            var db by remember(d.address) { mutableStateOf((values[d.address] ?: 0f).let { if (it == 0f) -15f else it }) }
+            val haptic = LocalHapticFeedback.current
+            Column(Modifier.fillMaxWidth().padding(horizontal = 28.dp).padding(bottom = 32.dp)) {
+                Text(d.name, fontSize = 18.sp, fontWeight = FontWeight.Medium, color = Ink)
+                Text("${"%.1f".format(db)} dB", fontSize = 56.sp, fontWeight = FontWeight.Light, color = Ultra)
+                Slider(
+                    value = db,
+                    onValueChange = { if (it != db) { db = it; haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) } },
+                    valueRange = -30f..-5f,
+                    steps = 49
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("-30 dB, quietest", color = Slate, fontSize = 13.sp)
+                    Text("-5 dB", color = Slate, fontSize = 13.sp)
+                }
+                Spacer(Modifier.height(20.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Button(onClick = { Store.set(ctx, d.address, db); values[d.address] = db; selected = null }) { Text("Save") }
+                    TextButton(onClick = { Store.set(ctx, d.address, 0f); values[d.address] = 0f; selected = null }) { Text("Turn off") }
+                }
+            }
+        }
+    }
+}
