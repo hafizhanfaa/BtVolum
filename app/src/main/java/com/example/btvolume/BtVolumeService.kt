@@ -10,10 +10,14 @@ import android.content.pm.ServiceInfo
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 
 class BtVolumeService : Service() {
     private lateinit var am: AudioManager
+    private val handler = Handler(Looper.getMainLooper())
+    private val refreshRunnable = Runnable { doRefresh() }
 
     private val deviceCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>) = refresh()
@@ -32,7 +36,13 @@ class BtVolumeService : Service() {
         refresh()
     }
 
+    /** Several preference writes arrive together on Save; wait briefly and apply once. */
     private fun refresh() {
+        handler.removeCallbacks(refreshRunnable)
+        handler.postDelayed(refreshRunnable, 150)
+    }
+
+    private fun doRefresh() {
         val dev = Bt.connected(am).firstOrNull()
         val text = if (dev == null) {
             GainEngine.release()
@@ -63,6 +73,7 @@ class BtVolumeService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int) = START_STICKY
 
     override fun onDestroy() {
+        handler.removeCallbacks(refreshRunnable)
         am.unregisterAudioDeviceCallback(deviceCallback)
         getSharedPreferences(Store.PREFS, MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(prefsListener)
         GainEngine.release()

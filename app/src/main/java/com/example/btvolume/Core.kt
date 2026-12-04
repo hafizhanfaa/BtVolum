@@ -5,6 +5,8 @@ import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.audiofx.DynamicsProcessing
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 
 data class Band(val freq: Float, val gain: Float)
 
@@ -52,25 +54,65 @@ object Bt {
         }
 }
 
-/** Applies negative input gain plus a 10-band EQ on the global output mix. May be blocked on some phones. */
+/**
+ * Applies negative input gain plus a 10-band EQ on the global output mix.
+ * The effect instance is kept alive and updated in place, and gain changes are ramped,
+ * so saving never causes a loud gap or a sudden jump. May be blocked on some phones.
+ */
 object GainEngine {
     private var dp: DynamicsProcessing? = null
+    private var currentDb = 0f
+    private val handler = Handler(Looper.getMainLooper())
+    private var ramp: Runnable? = null
+
+    private fun setBands(p: DynamicsProcessing, eq: List<Band>) {
+        eq.forEachIndexed { i, b ->
+            p.setPreEqBandAllChannelsTo(i, DynamicsProcessing.EqBand(true, b.freq, b.gain))
+        }
+    }
+
+    private fun rampTo(p: DynamicsProcessing, target: Float) {
+        ramp?.let { handler.removeCallbacks(it) }
+        val start = currentDb
+        if (start == target) return
+        val steps = 8
+        var n = 0
+        val r = object : Runnable {
+            override fun run() {
+                n++
+                val v = start + (target - start) * n / steps
+                try { p.setInputGainAllChannelsTo(v) } catch (_: Throwable) {}
+                currentDb = v
+                if (n < steps) handler.postDelayed(this, 20)
+            }
+        }
+        ramp = r
+        handler.post(r)
+    }
 
     fun apply(db: Float, eq: List<Band>): Boolean {
-        release()
-        if (db == 0f && eq.all { it.gain == 0f }) return true
-        return try {
-            val cfg = DynamicsProcessing.Config.Builder(
-                DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
-                2, true, 10, false, 0, false, 0, false
-            ).build()
-            val p = DynamicsProcessing(0, 0, cfg)
-            p.setInputGainAllChannelsTo(db)
-            eq.forEachIndexed { i, b ->
-                p.setPreEqBandAllChannelsTo(i, DynamicsProcessing.EqBand(true, b.freq, b.gain))
+        val existing = dp
+        if (existing == null) {
+            if (db == 0f && eq.all { it.gain == 0f }) return true
+            return try {
+                val cfg = DynamicsProcessing.Config.Builder(
+                    DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
+                    2, true, 10, false, 0, false, 0, false
+                ).build()
+                val p = DynamicsProcessing(0, 0, cfg)
+                p.setInputGainAllChannelsTo(db)
+                setBands(p, eq)
+                p.enabled = true
+                dp = p
+                currentDb = db
+                true
+            } catch (e: Throwable) {
+                false
             }
-            p.enabled = true
-            dp = p
+        }
+        return try {
+            setBands(existing, eq)
+            rampTo(existing, db)
             true
         } catch (e: Throwable) {
             false
@@ -78,7 +120,10 @@ object GainEngine {
     }
 
     fun release() {
+        ramp?.let { handler.removeCallbacks(it) }
+        ramp = null
         try { dp?.release() } catch (_: Throwable) {}
         dp = null
+        currentDb = 0f
     }
 }
