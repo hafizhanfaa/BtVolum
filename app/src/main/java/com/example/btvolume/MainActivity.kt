@@ -16,6 +16,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -140,8 +142,13 @@ private fun DeviceList() {
     selected?.let { d ->
         ModalBottomSheet(onDismissRequest = { selected = null }, containerColor = Color.White) {
             var db by remember(d.address) { mutableStateOf((values[d.address] ?: 0f).let { if (it == 0f) -15f else it }) }
+            var showEq by remember(d.address) { mutableStateOf(false) }
+            val eqFlat = remember(d.address, showEq) { Store.getEq(ctx, d.address).all { it.gain == 0f } }
             val haptic = LocalHapticFeedback.current
-            Column(Modifier.fillMaxWidth().padding(horizontal = 28.dp).padding(bottom = 32.dp)) {
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
+                    .padding(horizontal = 28.dp).padding(bottom = 32.dp)
+            ) {
                 Text(d.name, fontSize = 18.sp, fontWeight = FontWeight.Medium, color = Ink)
                 Text("${"%.1f".format(db)} dB", fontSize = 56.sp, fontWeight = FontWeight.Light, color = Ultra)
                 Slider(
@@ -155,11 +162,19 @@ private fun DeviceList() {
                     Text("-5 dB", color = Slate, fontSize = 13.sp)
                 }
                 Spacer(Modifier.height(20.dp))
+                OutlinedButton(onClick = { showEq = true }) { Text(if (eqFlat) "Equalizer" else "Equalizer: on") }
+                Spacer(Modifier.height(20.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Button(onClick = { Store.set(ctx, d.address, db); values[d.address] = db; selected = null }) { Text("Save") }
-                    TextButton(onClick = { Store.set(ctx, d.address, 0f); values[d.address] = 0f; selected = null }) { Text("Turn off") }
+                    TextButton(onClick = {
+                        Store.setEq(ctx, d.address, Store.flat())
+                        Store.set(ctx, d.address, 0f)
+                        values[d.address] = 0f
+                        selected = null
+                    }) { Text("Reset all") }
                 }
             }
+            if (showEq) EqEditor(d.name, d.address) { showEq = false }
         }
     }
 }

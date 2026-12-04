@@ -39,12 +39,14 @@ class BtVolumeService : Service() {
             "No Bluetooth audio connected"
         } else {
             val db = Store.get(this, dev.address)
-            val ok = GainEngine.apply(db)
+            val eq = Store.getEq(this, dev.address)
+            val flat = eq.all { it.gain == 0f }
+            val ok = GainEngine.apply(db, eq)
             val name = dev.productName ?: dev.address
             when {
                 !ok -> "$name: your phone blocked the volume effect"
-                db == 0f -> "$name: no extra attenuation"
-                else -> "$name: ${"%.1f".format(db)} dB"
+                db == 0f && flat -> "$name: no changes"
+                else -> "$name: ${"%.1f".format(db)} dB" + if (flat) "" else ", EQ on"
             }
         }
         getSystemService(NotificationManager::class.java).notify(ID, notification(text))

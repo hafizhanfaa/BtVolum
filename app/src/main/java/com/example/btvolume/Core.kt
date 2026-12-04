@@ -6,14 +6,40 @@ import android.media.AudioManager
 import android.media.audiofx.DynamicsProcessing
 import android.os.Build
 
-/** Per-device attenuation in dB. 0f = off, otherwise -30f..-5f. */
+data class Band(val freq: Float, val gain: Float)
+
+/** Per-device attenuation in dB (0f = off, otherwise -30f..-5f) and a 10-band equalizer. */
 object Store {
     const val PREFS = "profiles"
+    const val MIN_RATIO = 1.15f
+    val DEFAULT_FREQS = floatArrayOf(31f, 62f, 125f, 250f, 500f, 1000f, 2000f, 4000f, 8000f, 16000f)
+
+    fun flat(): List<Band> = DEFAULT_FREQS.map { Band(it, 0f) }
+
     fun clamp(db: Float): Float = if (db == 0f) 0f else db.coerceIn(-30f, -5f)
+
     fun get(ctx: Context, address: String): Float =
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getFloat(address, 0f)
+
     fun set(ctx: Context, address: String, db: Float) {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putFloat(address, clamp(db)).apply()
+    }
+
+    fun getEq(ctx: Context, address: String): List<Band> {
+        val raw = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(address + "_eq10", null)
+            ?: return flat()
+        val bands = raw.split(",").mapNotNull { part ->
+            val kv = part.split(":")
+            val f = kv.getOrNull(0)?.toFloatOrNull()
+            val g = kv.getOrNull(1)?.toFloatOrNull()
+            if (kv.size == 2 && f != null && g != null) Band(f.coerceIn(20f, 20000f), g.coerceIn(-12f, 12f)) else null
+        }
+        return if (bands.size == 10) bands else flat()
+    }
+
+    fun setEq(ctx: Context, address: String, bands: List<Band>) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(address + "_eq10", bands.joinToString(",") { "${it.freq}:${it.gain}" }).apply()
     }
 }
 
@@ -26,20 +52,23 @@ object Bt {
         }
 }
 
-/** Applies a negative input gain on the global output mix. May be blocked on some phones. */
+/** Applies negative input gain plus a 10-band EQ on the global output mix. May be blocked on some phones. */
 object GainEngine {
     private var dp: DynamicsProcessing? = null
 
-    fun apply(db: Float): Boolean {
+    fun apply(db: Float, eq: List<Band>): Boolean {
         release()
-        if (db == 0f) return true
+        if (db == 0f && eq.all { it.gain == 0f }) return true
         return try {
             val cfg = DynamicsProcessing.Config.Builder(
                 DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
-                2, false, 0, false, 0, false, 0, false
+                2, true, 10, false, 0, false, 0, false
             ).build()
             val p = DynamicsProcessing(0, 0, cfg)
             p.setInputGainAllChannelsTo(db)
+            eq.forEachIndexed { i, b ->
+                p.setPreEqBandAllChannelsTo(i, DynamicsProcessing.EqBand(true, b.freq, b.gain))
+            }
             p.enabled = true
             dp = p
             true
