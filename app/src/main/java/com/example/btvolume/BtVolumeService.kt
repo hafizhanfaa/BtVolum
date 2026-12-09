@@ -4,6 +4,11 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.IntentFilter
+import androidx.core.content.ContextCompat
+import kotlin.math.roundToInt
 import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.ServiceInfo
@@ -19,6 +24,24 @@ class BtVolumeService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private val refreshRunnable = Runnable { doRefresh() }
 
+    private val volumeReceiver = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) {
+            if (i.getIntExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", -1) == AudioManager.STREAM_MUSIC) enforceLimit()
+        }
+    }
+
+    /** If the system volume is above this device's limit, bring it straight back down. */
+    private fun enforceLimit() {
+        val dev = Bt.connected(am).firstOrNull() ?: return
+        val pct = Store.getLimit(this, dev.address)
+        if (pct >= 100) return
+        val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+        val cap = maxOf(1, (max * pct / 100f).roundToInt())
+        if (am.getStreamVolume(AudioManager.STREAM_MUSIC) > cap) {
+            am.setStreamVolume(AudioManager.STREAM_MUSIC, cap, 0)
+        }
+    }
+
     private val deviceCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(added: Array<out AudioDeviceInfo>) = refresh()
         override fun onAudioDevicesRemoved(removed: Array<out AudioDeviceInfo>) = refresh()
@@ -32,6 +55,9 @@ class BtVolumeService : Service() {
         nm.createNotificationChannel(NotificationChannel(CH, "Active device", NotificationManager.IMPORTANCE_LOW))
         startForeground(ID, notification("Starting"), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
         am.registerAudioDeviceCallback(deviceCallback, null)
+        ContextCompat.registerReceiver(
+            this, volumeReceiver, IntentFilter("android.media.VOLUME_CHANGED_ACTION"), ContextCompat.RECEIVER_NOT_EXPORTED
+        )
         getSharedPreferences(Store.PREFS, MODE_PRIVATE).registerOnSharedPreferenceChangeListener(prefsListener)
         refresh()
     }
@@ -43,12 +69,14 @@ class BtVolumeService : Service() {
     }
 
     private fun doRefresh() {
+        enforceLimit()
         val dev = Bt.connected(am).firstOrNull()
         val text = if (dev == null) {
             GainEngine.release()
             "No Bluetooth audio connected"
         } else {
-            val db = Store.get(this, dev.address)
+            val on = Store.getAttOn(this, dev.address)
+            val db = if (on) Store.get(this, dev.address) else 0f
             val eq = Store.getEq(this, dev.address)
             val flat = eq.all { it.gain == 0f }
             val ok = GainEngine.apply(db, eq)
@@ -74,6 +102,7 @@ class BtVolumeService : Service() {
 
     override fun onDestroy() {
         handler.removeCallbacks(refreshRunnable)
+        try { unregisterReceiver(volumeReceiver) } catch (_: Throwable) {}
         am.unregisterAudioDeviceCallback(deviceCallback)
         getSharedPreferences(Store.PREFS, MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(prefsListener)
         GainEngine.release()

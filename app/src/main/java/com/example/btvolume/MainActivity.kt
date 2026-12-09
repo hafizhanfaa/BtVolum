@@ -112,6 +112,7 @@ private fun DeviceList() {
     }
     val devices = bonded.sortedByDescending { it.address in connected }
     val values = remember { mutableStateMapOf<String, Float>().apply { bonded.forEach { put(it.address, Store.get(ctx, it.address)) } } }
+    val attOn = remember { mutableStateMapOf<String, Boolean>().apply { bonded.forEach { put(it.address, Store.getAttOn(ctx, it.address)) } } }
     var selected by remember { mutableStateOf<Dev?>(null) }
 
     LazyColumn(Modifier.fillMaxSize().statusBarsPadding(), contentPadding = PaddingValues(24.dp)) {
@@ -123,7 +124,7 @@ private fun DeviceList() {
         }
         if (devices.isEmpty()) item { Text("No paired Bluetooth devices. Pair one in Android settings, then reopen the app.", color = Slate) }
         items(devices, key = { it.address }) { d ->
-            val db = values[d.address] ?: 0f
+            val db = if (attOn[d.address] == false) 0f else (values[d.address] ?: 0f)
             Row(
                 Modifier.fillMaxWidth().clickable { selected = d }.padding(vertical = 18.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -142,6 +143,8 @@ private fun DeviceList() {
     selected?.let { d ->
         ModalBottomSheet(onDismissRequest = { selected = null }, containerColor = Color.White) {
             var db by remember(d.address) { mutableStateOf((values[d.address] ?: 0f).let { if (it == 0f) -15f else it }) }
+            var on by remember(d.address) { mutableStateOf(attOn[d.address] ?: true) }
+            var limit by remember(d.address) { mutableStateOf(Store.getLimit(ctx, d.address).toFloat()) }
             var showEq by remember(d.address) { mutableStateOf(false) }
             val eqFlat = remember(d.address, showEq) { Store.getEq(ctx, d.address).all { it.gain == 0f } }
             val haptic = LocalHapticFeedback.current
@@ -150,26 +153,59 @@ private fun DeviceList() {
                     .padding(horizontal = 28.dp).padding(bottom = 32.dp)
             ) {
                 Text(d.name, fontSize = 18.sp, fontWeight = FontWeight.Medium, color = Ink)
-                Text("${"%.1f".format(db)} dB", fontSize = 56.sp, fontWeight = FontWeight.Light, color = Ultra)
+                Spacer(Modifier.height(8.dp))
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Reduce volume", color = Ink, fontWeight = FontWeight.Medium)
+                        Text("Off keeps Bluetooth at normal volume", color = Slate, fontSize = 13.sp)
+                    }
+                    Switch(checked = on, onCheckedChange = { on = it })
+                }
+                Text("${"%.1f".format(db)} dB", fontSize = 56.sp, fontWeight = FontWeight.Light, color = if (on) Ultra else Slate)
                 Slider(
                     value = db,
                     onValueChange = { if (it != db) { db = it; haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) } },
                     valueRange = -30f..-5f,
-                    steps = 49
+                    steps = 49,
+                    enabled = on
                 )
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text("-30 dB, quietest", color = Slate, fontSize = 13.sp)
                     Text("-5 dB", color = Slate, fontSize = 13.sp)
                 }
                 Spacer(Modifier.height(20.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Column {
+                        Text("Volume limit", color = Ink, fontWeight = FontWeight.Medium)
+                        Text("Volume above this is lowered right away", color = Slate, fontSize = 13.sp)
+                    }
+                    Text(if (limit >= 100f) "Off" else "${limit.toInt()}%", fontSize = 22.sp, fontWeight = FontWeight.Light, color = if (limit >= 100f) Slate else Ultra)
+                }
+                Slider(
+                    value = limit,
+                    onValueChange = { if (it != limit) { limit = it; haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) } },
+                    valueRange = 10f..100f,
+                    steps = 17
+                )
+                Spacer(Modifier.height(12.dp))
                 OutlinedButton(onClick = { showEq = true }) { Text(if (eqFlat) "Equalizer" else "Equalizer: on") }
                 Spacer(Modifier.height(20.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Button(onClick = { Store.set(ctx, d.address, db); values[d.address] = db; selected = null }) { Text("Save") }
+                    Button(onClick = {
+                        Store.set(ctx, d.address, db)
+                        Store.setAttOn(ctx, d.address, on)
+                        Store.setLimit(ctx, d.address, limit.toInt())
+                        values[d.address] = db
+                        attOn[d.address] = on
+                        selected = null
+                    }) { Text("Save") }
                     TextButton(onClick = {
                         Store.setEq(ctx, d.address, Store.flat())
                         Store.set(ctx, d.address, 0f)
+                        Store.setAttOn(ctx, d.address, true)
+                        Store.setLimit(ctx, d.address, 100)
                         values[d.address] = 0f
+                        attOn[d.address] = true
                         selected = null
                     }) { Text("Reset all") }
                 }

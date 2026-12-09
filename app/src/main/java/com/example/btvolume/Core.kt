@@ -27,6 +27,21 @@ object Store {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putFloat(address, clamp(db)).apply()
     }
 
+    fun getAttOn(ctx: Context, address: String): Boolean =
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(address + "_att_on", true)
+
+    fun setAttOn(ctx: Context, address: String, on: Boolean) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(address + "_att_on", on).apply()
+    }
+
+    /** Maximum system volume in percent (10..100). 100 means no limit. */
+    fun getLimit(ctx: Context, address: String): Int =
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(address + "_limit", 100)
+
+    fun setLimit(ctx: Context, address: String, pct: Int) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(address + "_limit", pct.coerceIn(10, 100)).apply()
+    }
+
     fun getEq(ctx: Context, address: String): List<Band> {
         val raw = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(address + "_eq10", null)
             ?: return flat()
