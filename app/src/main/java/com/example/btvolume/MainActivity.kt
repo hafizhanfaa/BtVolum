@@ -10,13 +10,17 @@ import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Build
+import android.net.Uri
 import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -47,6 +51,47 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent { Root() }
     }
+
+    override fun onResume() {
+        super.onResume()
+        Resume.tick.intValue++
+    }
+}
+
+private object Resume { val tick = mutableIntStateOf(0) }
+
+private fun isIgnoringBattery(ctx: Context) =
+    ctx.getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(ctx.packageName)
+
+@SuppressLint("BatteryLife")
+private fun requestIgnoreBattery(ctx: Context) {
+    try {
+        ctx.startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:${ctx.packageName}")))
+    } catch (_: Throwable) {
+        ctx.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+    }
+}
+
+/** Opens the maker-specific autostart screen if it exists, otherwise the app's settings page. */
+private fun openAutostart(ctx: Context) {
+    val screens = listOf(
+        "com.miui.securitycenter" to "com.miui.permcenter.autostart.AutoStartManagementActivity",
+        "com.coloros.safecenter" to "com.coloros.safecenter.permission.startup.StartupAppListActivity",
+        "com.oppo.safe" to "com.oppo.safe.permission.startup.StartupAppListActivity",
+        "com.vivo.permissionmanager" to "com.vivo.permissionmanager.activity.BgStartUpManagerActivity",
+        "com.huawei.systemmanager" to "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity",
+        "com.samsung.android.lool" to "com.samsung.android.sm.battery.ui.BatteryActivity"
+    )
+    for ((pkg, cls) in screens) {
+        try {
+            ctx.startActivity(Intent().setClassName(pkg, cls).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            return
+        } catch (_: Throwable) {}
+    }
+    ctx.startActivity(
+        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${ctx.packageName}"))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    )
 }
 
 private fun neededPermissions(): Array<String> = buildList {
@@ -114,12 +159,26 @@ private fun DeviceList() {
     val values = remember { mutableStateMapOf<String, Float>().apply { bonded.forEach { put(it.address, Store.get(ctx, it.address)) } } }
     val attOn = remember { mutableStateMapOf<String, Boolean>().apply { bonded.forEach { put(it.address, Store.getAttOn(ctx, it.address)) } } }
     var selected by remember { mutableStateOf<Dev?>(null) }
+    val tick = Resume.tick.intValue
+    val ignoring = remember(tick) { isIgnoringBattery(ctx) }
 
     LazyColumn(Modifier.fillMaxSize().statusBarsPadding(), contentPadding = PaddingValues(24.dp)) {
         item {
             Text("Bluetooth volume", fontSize = 34.sp, fontWeight = FontWeight.Light, color = Ink)
             Spacer(Modifier.height(4.dp))
             Text("Set an extra reduction for each device.", color = Slate)
+            Spacer(Modifier.height(20.dp))
+        }
+        if (!ignoring) item {
+            Surface(shape = RoundedCornerShape(24.dp), color = Color.White, modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.padding(20.dp)) {
+                    Text("Keep running in the background", fontWeight = FontWeight.Medium, color = Ink)
+                    Spacer(Modifier.height(4.dp))
+                    Text("Without this, your phone may stop the app and your volume settings stop working.", color = Slate, fontSize = 13.sp)
+                    Spacer(Modifier.height(12.dp))
+                    Button(onClick = { requestIgnoreBattery(ctx) }) { Text("Allow") }
+                }
+            }
             Spacer(Modifier.height(20.dp))
         }
         if (devices.isEmpty()) item { Text("No paired Bluetooth devices. Pair one in Android settings, then reopen the app.", color = Slate) }
@@ -137,6 +196,11 @@ private fun DeviceList() {
                 Text(if (db == 0f) "Off" else "${"%.1f".format(db)} dB", fontSize = 28.sp, fontWeight = FontWeight.Light, color = if (db == 0f) Slate else Ultra)
             }
             HorizontalDivider(color = Slate.copy(alpha = 0.2f))
+        }
+        item {
+            Spacer(Modifier.height(16.dp))
+            TextButton(onClick = { openAutostart(ctx) }) { Text("Autostart settings") }
+            Text("Some phones (Xiaomi, Oppo, Vivo, Huawei, Samsung) need autostart allowed, or the app is stopped after a restart.", color = Slate, fontSize = 12.sp)
         }
     }
 
