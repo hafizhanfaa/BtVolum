@@ -50,6 +50,14 @@ object Store {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(address + "_bal", pct.coerceIn(-100, 100)).apply()
     }
 
+    /** Anti-clipping limiter on the output (after the equalizer). */
+    fun getLimiter(ctx: Context, address: String): Boolean =
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(address + "_limiter", false)
+
+    fun setLimiter(ctx: Context, address: String, on: Boolean) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(address + "_limiter", on).apply()
+    }
+
     fun getEq(ctx: Context, address: String): List<Band> {
         val raw = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(address + "_eq10", null)
             ?: return flat()
@@ -131,22 +139,28 @@ object GainEngine {
         handler.post(r)
     }
 
-    fun apply(db: Float, eq: List<Band>, balance: Int): Boolean {
+    private fun setLimiter(p: DynamicsProcessing, on: Boolean) {
+        // Catches peaks above -1 dB quickly (1 ms), lets go slowly (60 ms), strong ratio.
+        p.setLimiterAllChannelsTo(DynamicsProcessing.Limiter(true, on, 0, 1f, 60f, 10f, -1f, 0f))
+    }
+
+    fun apply(db: Float, eq: List<Band>, balance: Int, limiter: Boolean): Boolean {
         val (bl, br) = balanceDb(balance)
         val tl = db + bl
         val tr = db + br
         val existing = dp
         if (existing == null) {
-            if (db == 0f && balance == 0 && eq.all { it.gain == 0f }) return true
+            if (db == 0f && balance == 0 && !limiter && eq.all { it.gain == 0f }) return true
             return try {
                 val cfg = DynamicsProcessing.Config.Builder(
                     DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
-                    2, true, 10, false, 0, false, 0, false
+                    2, true, 10, false, 0, false, 0, true
                 ).build()
                 val p = DynamicsProcessing(0, 0, cfg)
                 p.setInputGainbyChannel(0, tl)
                 p.setInputGainbyChannel(1, tr)
                 setBands(p, eq)
+                setLimiter(p, limiter)
                 p.enabled = true
                 dp = p
                 curL = tl
@@ -158,6 +172,7 @@ object GainEngine {
         }
         return try {
             setBands(existing, eq)
+            setLimiter(existing, limiter)
             rampTo(existing, tl, tr)
             true
         } catch (e: Throwable) {

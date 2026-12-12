@@ -212,6 +212,7 @@ private fun DeviceList() {
             var on by remember(d.address) { mutableStateOf(attOn[d.address] ?: true) }
             var limit by remember(d.address) { mutableStateOf(Store.getLimit(ctx, d.address).toFloat()) }
             var balance by remember(d.address) { mutableStateOf(Store.getBalance(ctx, d.address).toFloat()) }
+            var limiter by remember(d.address) { mutableStateOf(Store.getLimiter(ctx, d.address)) }
             var dirtyDb by remember(d.address) { mutableStateOf(false) }
             var showEq by remember(d.address) { mutableStateOf(false) }
             val eqFlat = remember(d.address, showEq) { Store.getEq(ctx, d.address).all { it.gain == 0f } }
@@ -226,8 +227,9 @@ private fun DeviceList() {
                 if (lim != Store.getLimit(ctx, d.address)) Store.setLimit(ctx, d.address, lim)
                 val bal = balance.roundToInt()
                 if (bal != Store.getBalance(ctx, d.address)) Store.setBalance(ctx, d.address, bal)
+                if (limiter != Store.getLimiter(ctx, d.address)) Store.setLimiter(ctx, d.address, limiter)
             }
-            LaunchedEffect(db, on, limit, balance) { delay(250); commit() }
+            LaunchedEffect(db, on, limit, balance, limiter) { delay(250); commit() }
             DisposableEffect(d.address) { onDispose { commit() } }
 
             Column(
@@ -295,6 +297,15 @@ private fun DeviceList() {
                     Text("Left", color = Slate, fontSize = 13.sp)
                     Text("Right", color = Slate, fontSize = 13.sp)
                 }
+                Spacer(Modifier.height(20.dp))
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Anti-clipping limiter", color = Ink, fontWeight = FontWeight.Medium)
+                        Text("Stops distortion when the equalizer boosts loud music", color = Slate, fontSize = 13.sp)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Switch(checked = limiter, onCheckedChange = { limiter = it })
+                }
                 Spacer(Modifier.height(12.dp))
                 OutlinedButton(onClick = { showEq = true }) { Text(if (eqFlat) "Equalizer" else "Equalizer: on") }
                 Spacer(Modifier.height(8.dp))
@@ -308,7 +319,8 @@ private fun DeviceList() {
                         Store.setAttOn(ctx, d.address, true)
                         Store.setLimit(ctx, d.address, 100)
                         Store.setBalance(ctx, d.address, 0)
-                        dirtyDb = false; on = true; limit = 100f; balance = 0f
+                        Store.setLimiter(ctx, d.address, false)
+                        dirtyDb = false; on = true; limit = 100f; balance = 0f; limiter = false
                         values[d.address] = 0f
                         attOn[d.address] = true
                         selected = null

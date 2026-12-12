@@ -80,13 +80,14 @@ class BtVolumeService : Service() {
             val eq = Store.getEq(this, dev.address)
             val flat = eq.all { it.gain == 0f }
             val bal = Store.getBalance(this, dev.address)
-            val ok = GainEngine.apply(db, eq, bal)
+            val lim = Store.getLimiter(this, dev.address)
+            val ok = GainEngine.apply(db, eq, bal, lim)
             val name = dev.productName ?: dev.address
             when {
                 !ok -> "$name: your phone blocked the volume effect"
-                db == 0f && flat && bal == 0 -> "$name: no changes"
+                db == 0f && flat && bal == 0 && !lim -> "$name: no changes"
                 else -> "$name: ${"%.1f".format(db)} dB" + (if (flat) "" else ", EQ on") +
-                    (if (bal == 0) "" else ", balance ${if (bal < 0) "L" else "R"} ${kotlin.math.abs(bal)}%")
+                    (if (bal == 0) "" else ", balance ${if (bal < 0) "L" else "R"} ${kotlin.math.abs(bal)}%") + (if (lim) ", limiter" else "")
             }
         }
         getSystemService(NotificationManager::class.java).notify(ID, notification(text))
