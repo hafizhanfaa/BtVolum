@@ -37,6 +37,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 
 private val Mist = Color(0xFFEEF1F6)
 private val Ink = Color(0xFF1B2233)
@@ -209,9 +211,25 @@ private fun DeviceList() {
             var db by remember(d.address) { mutableStateOf((values[d.address] ?: 0f).let { if (it == 0f) -15f else it }) }
             var on by remember(d.address) { mutableStateOf(attOn[d.address] ?: true) }
             var limit by remember(d.address) { mutableStateOf(Store.getLimit(ctx, d.address).toFloat()) }
+            var balance by remember(d.address) { mutableStateOf(Store.getBalance(ctx, d.address).toFloat()) }
+            var dirtyDb by remember(d.address) { mutableStateOf(false) }
             var showEq by remember(d.address) { mutableStateOf(false) }
             val eqFlat = remember(d.address, showEq) { Store.getEq(ctx, d.address).all { it.gain == 0f } }
             val haptic = LocalHapticFeedback.current
+            val showDb = dirtyDb || (values[d.address] ?: 0f) != 0f
+
+            // Changes apply instantly: write whatever differs from what is stored.
+            val commit = {
+                if (on != Store.getAttOn(ctx, d.address)) { Store.setAttOn(ctx, d.address, on); attOn[d.address] = on }
+                if (dirtyDb && db != Store.get(ctx, d.address)) { Store.set(ctx, d.address, db); values[d.address] = db }
+                val lim = limit.toInt()
+                if (lim != Store.getLimit(ctx, d.address)) Store.setLimit(ctx, d.address, lim)
+                val bal = balance.roundToInt()
+                if (bal != Store.getBalance(ctx, d.address)) Store.setBalance(ctx, d.address, bal)
+            }
+            LaunchedEffect(db, on, limit, balance) { delay(250); commit() }
+            DisposableEffect(d.address) { onDispose { commit() } }
+
             Column(
                 Modifier.fillMaxWidth().verticalScroll(rememberScrollState())
                     .padding(horizontal = 28.dp).padding(bottom = 32.dp)
@@ -225,10 +243,10 @@ private fun DeviceList() {
                     }
                     Switch(checked = on, onCheckedChange = { on = it })
                 }
-                Text("${"%.1f".format(db)} dB", fontSize = 56.sp, fontWeight = FontWeight.Light, color = if (on) Ultra else Slate)
+                Text(if (showDb) "${"%.1f".format(db)} dB" else "Off", fontSize = 56.sp, fontWeight = FontWeight.Light, color = if (on && showDb) Ultra else Slate)
                 Slider(
                     value = db,
-                    onValueChange = { if (it != db) { db = it; haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) } },
+                    onValueChange = { if (it != db) { db = it; dirtyDb = true; haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) } },
                     valueRange = -30f..-5f,
                     steps = 49,
                     enabled = on
@@ -251,23 +269,46 @@ private fun DeviceList() {
                     valueRange = 10f..100f,
                     steps = 17
                 )
+                Spacer(Modifier.height(20.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Column {
+                        Text("Balance", color = Ink, fontWeight = FontWeight.Medium)
+                        Text("Left and right volume", color = Slate, fontSize = 13.sp)
+                    }
+                    Text(
+                        when {
+                            balance.roundToInt() == 0 -> "Center"
+                            balance < 0f -> "L ${(-balance).roundToInt()}%"
+                            else -> "R ${balance.roundToInt()}%"
+                        },
+                        fontSize = 22.sp, fontWeight = FontWeight.Light,
+                        color = if (balance.roundToInt() == 0) Slate else Ultra
+                    )
+                }
+                Slider(
+                    value = balance,
+                    onValueChange = { if (it != balance) { balance = it; haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) } },
+                    valueRange = -100f..100f,
+                    steps = 39
+                )
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Left", color = Slate, fontSize = 13.sp)
+                    Text("Right", color = Slate, fontSize = 13.sp)
+                }
                 Spacer(Modifier.height(12.dp))
                 OutlinedButton(onClick = { showEq = true }) { Text(if (eqFlat) "Equalizer" else "Equalizer: on") }
+                Spacer(Modifier.height(8.dp))
+                Text("Changes apply instantly.", color = Slate, fontSize = 12.sp)
                 Spacer(Modifier.height(20.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Button(onClick = {
-                        Store.set(ctx, d.address, db)
-                        Store.setAttOn(ctx, d.address, on)
-                        Store.setLimit(ctx, d.address, limit.toInt())
-                        values[d.address] = db
-                        attOn[d.address] = on
-                        selected = null
-                    }) { Text("Save") }
+                    Button(onClick = { selected = null }) { Text("Done") }
                     TextButton(onClick = {
                         Store.setEq(ctx, d.address, Store.flat())
                         Store.set(ctx, d.address, 0f)
                         Store.setAttOn(ctx, d.address, true)
                         Store.setLimit(ctx, d.address, 100)
+                        Store.setBalance(ctx, d.address, 0)
+                        dirtyDb = false; on = true; limit = 100f; balance = 0f
                         values[d.address] = 0f
                         attOn[d.address] = true
                         selected = null

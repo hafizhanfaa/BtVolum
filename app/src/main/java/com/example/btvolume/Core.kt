@@ -42,6 +42,14 @@ object Store {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(address + "_limit", pct.coerceIn(10, 100)).apply()
     }
 
+    /** Left/right balance in percent: -100 (left only) .. 0 (center) .. +100 (right only). */
+    fun getBalance(ctx: Context, address: String): Int =
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(address + "_bal", 0)
+
+    fun setBalance(ctx: Context, address: String, pct: Int) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(address + "_bal", pct.coerceIn(-100, 100)).apply()
+    }
+
     fun getEq(ctx: Context, address: String): List<Band> {
         val raw = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(address + "_eq10", null)
             ?: return flat()
@@ -70,15 +78,27 @@ object Bt {
 }
 
 /**
- * Applies negative input gain plus a 10-band EQ on the global output mix.
+ * Applies negative input gain, left/right balance and a 10-band EQ on the global output mix.
  * The effect instance is kept alive and updated in place, and gain changes are ramped,
  * so saving never causes a loud gap or a sudden jump. May be blocked on some phones.
  */
 object GainEngine {
     private var dp: DynamicsProcessing? = null
-    private var currentDb = 0f
+    private var curL = 0f
+    private var curR = 0f
     private val handler = Handler(Looper.getMainLooper())
     private var ramp: Runnable? = null
+
+    /** Extra gain in dB for (left, right). Balance > 0 moves the sound right by quieting the left channel. */
+    private fun balanceDb(balance: Int): Pair<Float, Float> {
+        val amp = 1f - kotlin.math.abs(balance) / 100f
+        val cut = if (amp <= 0.001f) -60f else (20f * kotlin.math.log10(amp)).coerceAtLeast(-60f)
+        return when {
+            balance > 0 -> cut to 0f
+            balance < 0 -> 0f to cut
+            else -> 0f to 0f
+        }
+    }
 
     private fun setBands(p: DynamicsProcessing, eq: List<Band>) {
         eq.forEachIndexed { i, b ->
@@ -86,18 +106,24 @@ object GainEngine {
         }
     }
 
-    private fun rampTo(p: DynamicsProcessing, target: Float) {
+    private fun rampTo(p: DynamicsProcessing, tl: Float, tr: Float) {
         ramp?.let { handler.removeCallbacks(it) }
-        val start = currentDb
-        if (start == target) return
+        val sl = curL
+        val sr = curR
+        if (sl == tl && sr == tr) return
         val steps = 8
         var n = 0
         val r = object : Runnable {
             override fun run() {
                 n++
-                val v = start + (target - start) * n / steps
-                try { p.setInputGainAllChannelsTo(v) } catch (_: Throwable) {}
-                currentDb = v
+                val l = sl + (tl - sl) * n / steps
+                val rr = sr + (tr - sr) * n / steps
+                try {
+                    p.setInputGainbyChannel(0, l)
+                    p.setInputGainbyChannel(1, rr)
+                } catch (_: Throwable) {}
+                curL = l
+                curR = rr
                 if (n < steps) handler.postDelayed(this, 20)
             }
         }
@@ -105,21 +131,26 @@ object GainEngine {
         handler.post(r)
     }
 
-    fun apply(db: Float, eq: List<Band>): Boolean {
+    fun apply(db: Float, eq: List<Band>, balance: Int): Boolean {
+        val (bl, br) = balanceDb(balance)
+        val tl = db + bl
+        val tr = db + br
         val existing = dp
         if (existing == null) {
-            if (db == 0f && eq.all { it.gain == 0f }) return true
+            if (db == 0f && balance == 0 && eq.all { it.gain == 0f }) return true
             return try {
                 val cfg = DynamicsProcessing.Config.Builder(
                     DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
                     2, true, 10, false, 0, false, 0, false
                 ).build()
                 val p = DynamicsProcessing(0, 0, cfg)
-                p.setInputGainAllChannelsTo(db)
+                p.setInputGainbyChannel(0, tl)
+                p.setInputGainbyChannel(1, tr)
                 setBands(p, eq)
                 p.enabled = true
                 dp = p
-                currentDb = db
+                curL = tl
+                curR = tr
                 true
             } catch (e: Throwable) {
                 false
@@ -127,7 +158,7 @@ object GainEngine {
         }
         return try {
             setBands(existing, eq)
-            rampTo(existing, db)
+            rampTo(existing, tl, tr)
             true
         } catch (e: Throwable) {
             false
@@ -139,6 +170,7 @@ object GainEngine {
         ramp = null
         try { dp?.release() } catch (_: Throwable) {}
         dp = null
-        currentDb = 0f
+        curL = 0f
+        curR = 0f
     }
 }

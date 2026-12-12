@@ -1,5 +1,8 @@
 package com.example.btvolume
 
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -34,6 +37,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlin.math.log10
 import kotlin.math.pow
 import kotlin.math.roundToInt
@@ -68,12 +73,48 @@ fun EqEditor(name: String, address: String, onClose: () -> Unit) {
     val ctx = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val bands = remember { mutableStateListOf<Band>().apply { addAll(Store.getEq(ctx, address)) } }
+    val initial = remember { Store.getEq(ctx, address) }
+    val cancelled = remember { booleanArrayOf(false) }
+    // Changes apply instantly so you can hear them while dragging.
+    LaunchedEffect(Unit) {
+        snapshotFlow { bands.toList() }.collectLatest { list ->
+            delay(200)
+            if (list != Store.getEq(ctx, address)) Store.setEq(ctx, address, list)
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            if (!cancelled[0] && bands.toList() != Store.getEq(ctx, address)) Store.setEq(ctx, address, bands.toList())
+        }
+    }
     var sel by remember { mutableIntStateOf(4) }
     var dragging by remember { mutableStateOf<Int?>(null) }
     var box by remember { mutableStateOf(IntSize.Zero) }
     val padPx = with(LocalDensity.current) { 16.dp.toPx() }
     val hitPx = with(LocalDensity.current) { 40.dp.toPx() }
     val tm = rememberTextMeasurer()
+
+    val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri != null) {
+            val ok = try {
+                ctx.contentResolver.openOutputStream(uri)?.use { it.write(EqJson.encode(bands.toList()).toByteArray()) } != null
+            } catch (_: Throwable) { false }
+            Toast.makeText(ctx, if (ok) "Exported" else "Export failed", Toast.LENGTH_SHORT).show()
+        }
+    }
+    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            val parsed = try {
+                ctx.contentResolver.openInputStream(uri)?.use { EqJson.decode(it.readBytes().decodeToString()) }
+            } catch (_: Throwable) { null }
+            if (parsed != null) {
+                bands.clear(); bands.addAll(parsed)
+                Toast.makeText(ctx, "Imported", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(ctx, "Invalid file", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
 
     fun limits(i: Int): Pair<Float, Float> {
         val lo = if (i == 0) 20f else bands[i - 1].freq * Store.MIN_RATIO
@@ -108,7 +149,11 @@ fun EqEditor(name: String, address: String, onClose: () -> Unit) {
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(20.dp)) {
                 Text("Equalizer", fontSize = 30.sp, fontWeight = FontWeight.Light, color = Ink)
                 Text(name, color = Slate)
-                Spacer(Modifier.height(16.dp))
+                Row {
+                    TextButton(onClick = { importLauncher.launch(arrayOf("*/*")) }) { Text("Import") }
+                    TextButton(onClick = { exportLauncher.launch("equalizer.json") }) { Text("Export") }
+                }
+                Spacer(Modifier.height(8.dp))
 
                 Canvas(
                     Modifier.fillMaxWidth().height(280.dp).clip(RoundedCornerShape(24.dp)).background(Panel)
@@ -159,7 +204,7 @@ fun EqEditor(name: String, address: String, onClose: () -> Unit) {
                     }
                 }
                 Spacer(Modifier.height(6.dp))
-                Text("Drag a point. Each point sets the gain up to its frequency.", color = Slate, fontSize = 12.sp)
+                Text("Drag a point. Each point sets the gain up to its frequency. Changes apply instantly.", color = Slate, fontSize = 12.sp)
 
                 Spacer(Modifier.height(16.dp))
                 Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -207,8 +252,8 @@ fun EqEditor(name: String, address: String, onClose: () -> Unit) {
 
                 Spacer(Modifier.height(12.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Button(onClick = { Store.setEq(ctx, address, bands.toList()); onClose() }) { Text("Save") }
-                    TextButton(onClick = onClose) { Text("Cancel") }
+                    Button(onClick = onClose) { Text("Done") }
+                    TextButton(onClick = { cancelled[0] = true; Store.setEq(ctx, address, initial); onClose() }) { Text("Undo changes") }
                 }
             }
         }

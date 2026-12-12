@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Five bars falling in height: volume going lower than the lowest step. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path android:pathData="M26,37 L26,71" android:strokeColor="#FFFFFF" android:strokeWidth="8" android:strokeLineCap="round" android:strokeAlpha="1.0" />
+    <path android:pathData="M40,45 L40,71" android:strokeColor="#FFFFFF" android:strokeWidth="8" android:strokeLineCap="round" android:strokeAlpha="0.85" />
+    <path android:pathData="M54,53 L54,71" android:strokeColor="#FFFFFF" android:strokeWidth="8" android:strokeLineCap="round" android:strokeAlpha="0.7" />
+    <path android:pathData="M68,61 L68,71" android:strokeColor="#FFFFFF" android:strokeWidth="8" android:strokeLineCap="round" android:strokeAlpha="0.55" />
+    <path android:pathData="M82,69 L82,71" android:strokeColor="#FFFFFF" android:strokeWidth="8" android:strokeLineCap="round" android:strokeAlpha="0.4" />
+</vector>

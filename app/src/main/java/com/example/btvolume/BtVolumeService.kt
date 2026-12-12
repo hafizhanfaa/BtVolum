@@ -79,12 +79,14 @@ class BtVolumeService : Service() {
             val db = if (on) Store.get(this, dev.address) else 0f
             val eq = Store.getEq(this, dev.address)
             val flat = eq.all { it.gain == 0f }
-            val ok = GainEngine.apply(db, eq)
+            val bal = Store.getBalance(this, dev.address)
+            val ok = GainEngine.apply(db, eq, bal)
             val name = dev.productName ?: dev.address
             when {
                 !ok -> "$name: your phone blocked the volume effect"
-                db == 0f && flat -> "$name: no changes"
-                else -> "$name: ${"%.1f".format(db)} dB" + if (flat) "" else ", EQ on"
+                db == 0f && flat && bal == 0 -> "$name: no changes"
+                else -> "$name: ${"%.1f".format(db)} dB" + (if (flat) "" else ", EQ on") +
+                    (if (bal == 0) "" else ", balance ${if (bal < 0) "L" else "R"} ${kotlin.math.abs(bal)}%")
             }
         }
         getSystemService(NotificationManager::class.java).notify(ID, notification(text))
@@ -92,7 +94,7 @@ class BtVolumeService : Service() {
 
     private fun notification(text: String): Notification =
         Notification.Builder(this, CH)
-            .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+            .setSmallIcon(R.drawable.ic_stat)
             .setContentTitle("BT Volume")
             .setContentText(text)
             .setOngoing(true)
