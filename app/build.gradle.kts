@@ -10,8 +10,17 @@ android {
         applicationId = "com.example.btvolume"
         minSdk = 29
         targetSdk = 34
-        versionCode = 1
+        versionCode = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 1
         versionName = "1.0"
+    }
+    // One fixed signing key, so every build can be installed over the previous one as an update.
+    signingConfigs {
+        getByName("debug") {
+            storeFile = file("debug.keystore")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
     }
     buildFeatures { compose = true }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
