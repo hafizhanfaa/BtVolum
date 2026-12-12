@@ -23,6 +23,7 @@ class BtVolumeService : Service() {
     private lateinit var am: AudioManager
     private val handler = Handler(Looper.getMainLooper())
     private val refreshRunnable = Runnable { doRefresh() }
+    private val releaseRunnable = Runnable { GainEngine.release() }
 
     private val volumeReceiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
@@ -72,9 +73,12 @@ class BtVolumeService : Service() {
         enforceLimit()
         val dev = Bt.connected(am).firstOrNull()
         val text = if (dev == null) {
-            GainEngine.release()
+            // Wait a moment before letting go: switching between music and call mode briefly shows no device.
+            handler.removeCallbacks(releaseRunnable)
+            handler.postDelayed(releaseRunnable, 2000)
             "No Bluetooth audio connected"
         } else {
+            handler.removeCallbacks(releaseRunnable)
             val on = Store.getAttOn(this, dev.address)
             val db = if (on) Store.get(this, dev.address) else 0f
             val eq = Store.getEq(this, dev.address)
@@ -105,6 +109,7 @@ class BtVolumeService : Service() {
 
     override fun onDestroy() {
         handler.removeCallbacks(refreshRunnable)
+        handler.removeCallbacks(releaseRunnable)
         try { unregisterReceiver(volumeReceiver) } catch (_: Throwable) {}
         am.unregisterAudioDeviceCallback(deviceCallback)
         getSharedPreferences(Store.PREFS, MODE_PRIVATE).unregisterOnSharedPreferenceChangeListener(prefsListener)

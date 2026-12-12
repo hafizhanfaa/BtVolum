@@ -80,6 +80,7 @@ object Bt {
     fun connected(am: AudioManager): List<AudioDeviceInfo> =
         am.getDevices(AudioManager.GET_DEVICES_OUTPUTS).filter {
             it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
                 it.type == AudioDeviceInfo.TYPE_HEARING_AID ||
                 (Build.VERSION.SDK_INT >= 31 && it.type == AudioDeviceInfo.TYPE_BLE_HEADSET)
         }
