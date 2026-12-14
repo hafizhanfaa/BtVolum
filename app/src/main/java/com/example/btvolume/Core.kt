@@ -75,6 +75,38 @@ object Store {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(address + "_calllimit", pct.coerceIn(10, 100)).apply()
     }
 
+    /** Speed-based volume: volume follows GPS speed between a low and a high volume. */
+    fun getSpeedOn(ctx: Context, address: String): Boolean =
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(address + "_speed_on", false)
+
+    fun setSpeedOn(ctx: Context, address: String, on: Boolean) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(address + "_speed_on", on).apply()
+    }
+
+    /** Extra volume at full speed, in percent of the whole volume range, added on top of the level you set. */
+    fun getSpeedBoost(ctx: Context, address: String): Int =
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(address + "_speed_boost", 30)
+
+    fun setSpeedBoost(ctx: Context, address: String, pct: Int) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(address + "_speed_boost", pct.coerceIn(5, 60)).apply()
+    }
+
+    /** The volume step you chose at low speed (the starting level). -1 when not known yet. */
+    fun getSpeedBase(ctx: Context, address: String): Int =
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(address + "_speed_base", -1)
+
+    fun setSpeedBase(ctx: Context, address: String, idx: Int) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(address + "_speed_base", idx).apply()
+    }
+
+    /** Speed in km/h at which the volume reaches its high value. */
+    fun getSpeedFull(ctx: Context, address: String): Int =
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(address + "_speed_full", 100)
+
+    fun setSpeedFull(ctx: Context, address: String, kmh: Int) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(address + "_speed_full", kmh.coerceIn(40, 140)).apply()
+    }
+
     fun getEq(ctx: Context, address: String): List<Band> {
         val raw = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(address + "_eq10", null)
             ?: return flat()
@@ -157,23 +189,17 @@ object GainEngine {
         handler.post(r)
     }
 
-    /** Safety net: catches only extreme peaks just below full scale, so it never sounds like a mute. */
-    private fun setLimiter(p: DynamicsProcessing, antiClip: Boolean, guard: Float) {
-        p.setLimiterAllChannelsTo(
-            DynamicsProcessing.Limiter(true, antiClip || guard < 0f, 0, 1f, 60f, 10f, -1f, 0f)
-        )
-    }
-
     /**
-     * Loud sound guard: a gentle full-range compressor with a wide soft knee, so reduction fades in
-     * gradually before the threshold instead of switching on. Ratio 4:1, attack 10 ms, release 500 ms.
+     * One limiter stage serves two purposes. Guard on: threshold at the guard level with a fast attack and strong
+     * ratio, so sudden loud sounds are pushed down. Guard off: gentle anti-clipping at -1 dB when requested.
      */
-    private fun setMbcGuard(p: DynamicsProcessing, guard: Float) {
-        val on = guard < 0f
-        p.setMbcBandAllChannelsTo(
-            0,
-            DynamicsProcessing.MbcBand(on, 20000f, 10f, 500f, 4f, if (on) guard else 0f, 12f, -90f, 1f, 0f, 0f)
-        )
+    private fun setLimiter(p: DynamicsProcessing, antiClip: Boolean, guard: Float) {
+        val l = if (guard < 0f) {
+            DynamicsProcessing.Limiter(true, true, 0, 1f, 150f, 20f, guard, 0f)
+        } else {
+            DynamicsProcessing.Limiter(true, antiClip, 0, 1f, 60f, 10f, -1f, 0f)
+        }
+        p.setLimiterAllChannelsTo(l)
     }
 
     fun apply(db: Float, eq: List<Band>, balance: Int, limiter: Boolean, guard: Float): Boolean {
@@ -186,14 +212,13 @@ object GainEngine {
             return try {
                 val cfg = DynamicsProcessing.Config.Builder(
                     DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
-                    2, true, 10, true, 1, false, 0, true
+                    2, true, 10, false, 0, false, 0, true
                 ).build()
                 val p = DynamicsProcessing(0, 0, cfg)
                 p.setInputGainbyChannel(0, tl)
                 p.setInputGainbyChannel(1, tr)
                 setBands(p, eq)
                 setLimiter(p, limiter, guard)
-                setMbcGuard(p, guard)
                 p.enabled = true
                 dp = p
                 curL = tl
@@ -206,7 +231,6 @@ object GainEngine {
         return try {
             setBands(existing, eq)
             setLimiter(existing, limiter, guard)
-            setMbcGuard(existing, guard)
             rampTo(existing, tl, tr)
             true
         } catch (e: Throwable) {

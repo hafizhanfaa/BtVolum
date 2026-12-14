@@ -13,6 +13,7 @@ import android.os.Build
 import android.net.Uri
 import android.os.Bundle
 import android.os.PowerManager
+import android.widget.Toast
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -217,6 +218,17 @@ private fun DeviceList() {
             val g0 = remember(d.address) { Store.getGuard(ctx, d.address) }
             var guardOn by remember(d.address) { mutableStateOf(g0 != 0f) }
             var guardLevel by remember(d.address) { mutableStateOf(if (g0 != 0f) g0 else -12f) }
+            var speedOn by remember(d.address) { mutableStateOf(Store.getSpeedOn(ctx, d.address)) }
+            var speedBoost by remember(d.address) { mutableStateOf(Store.getSpeedBoost(ctx, d.address).toFloat()) }
+            var speedFull by remember(d.address) { mutableStateOf(Store.getSpeedFull(ctx, d.address).toFloat()) }
+            val locPerm = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
+                if (res[Manifest.permission.ACCESS_FINE_LOCATION] == true) {
+                    speedOn = true
+                    startService(ctx)
+                } else {
+                    Toast.makeText(ctx, "Location permission is needed for speed-based volume", Toast.LENGTH_LONG).show()
+                }
+            }
             var dirtyDb by remember(d.address) { mutableStateOf(false) }
             var showEq by remember(d.address) { mutableStateOf(false) }
             val eqFlat = remember(d.address, showEq) { Store.getEq(ctx, d.address).all { it.gain == 0f } }
@@ -236,8 +248,13 @@ private fun DeviceList() {
                 if (limiter != Store.getLimiter(ctx, d.address)) Store.setLimiter(ctx, d.address, limiter)
                 val g = if (guardOn) guardLevel else 0f
                 if (g != Store.getGuard(ctx, d.address)) Store.setGuard(ctx, d.address, g)
+                if (speedOn != Store.getSpeedOn(ctx, d.address)) Store.setSpeedOn(ctx, d.address, speedOn)
+                val sBoost = speedBoost.roundToInt()
+                if (sBoost != Store.getSpeedBoost(ctx, d.address)) Store.setSpeedBoost(ctx, d.address, sBoost)
+                val sFull = speedFull.roundToInt()
+                if (sFull != Store.getSpeedFull(ctx, d.address)) Store.setSpeedFull(ctx, d.address, sFull)
             }
-            LaunchedEffect(db, on, limit, callLimit, balance, limiter, guardOn, guardLevel) { delay(250); commit() }
+            LaunchedEffect(db, on, limit, callLimit, balance, limiter, guardOn, guardLevel, speedOn, speedBoost, speedFull) { delay(250); commit() }
             DisposableEffect(d.address) { onDispose { commit() } }
 
             Column(
@@ -336,7 +353,7 @@ private fun DeviceList() {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
                         Text("Loud sound guard", color = Ink, fontWeight = FontWeight.Medium)
-                        Text("Gently lowers loud sounds from the phone, such as horns or alerts", color = Slate, fontSize = 13.sp)
+                        Text("Quickly lowers sudden loud sounds from the phone, such as horns or alerts", color = Slate, fontSize = 13.sp)
                     }
                     Spacer(Modifier.width(8.dp))
                     Switch(checked = guardOn, onCheckedChange = { guardOn = it })
@@ -360,6 +377,52 @@ private fun DeviceList() {
                         Text("Lighter", color = Slate, fontSize = 13.sp)
                     }
                 }
+                Spacer(Modifier.height(20.dp))
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Speed-based volume", color = Ink, fontWeight = FontWeight.Medium)
+                        Text("Raises the volume above the level you set as your GPS speed goes up, and brings it back when you slow down.", color = Slate, fontSize = 13.sp)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Switch(checked = speedOn, onCheckedChange = { want ->
+                        if (!want) {
+                            speedOn = false
+                        } else if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED) {
+                            speedOn = true
+                        } else {
+                            locPerm.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+                        }
+                    })
+                }
+                if (speedOn) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Extra volume at full speed", color = Slate, fontSize = 13.sp)
+                        Text("+${speedBoost.roundToInt()}%", color = Ultra, fontSize = 13.sp)
+                    }
+                    Slider(
+                        value = speedBoost,
+                        onValueChange = { val v = it.roundToInt().toFloat(); if (v != speedBoost) { speedBoost = v; haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) } },
+                        valueRange = 5f..60f,
+                        steps = 10
+                    )
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Full speed reached at", color = Slate, fontSize = 13.sp)
+                        Text("${speedFull.roundToInt()} km/h", color = Ultra, fontSize = 13.sp)
+                    }
+                    Slider(
+                        value = speedFull,
+                        onValueChange = { val v = it.roundToInt().toFloat(); if (v != speedFull) { speedFull = v; haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) } },
+                        valueRange = 40f..140f,
+                        steps = 19
+                    )
+                    Text("To work with the screen off or after a restart, set Location to Allow all the time.", color = Slate, fontSize = 12.sp)
+                    TextButton(onClick = {
+                        ctx.startActivity(
+                            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:${ctx.packageName}"))
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    }) { Text("Open app settings") }
+                }
                 Spacer(Modifier.height(12.dp))
                 OutlinedButton(onClick = { showEq = true }) { Text(if (eqFlat) "Equalizer" else "Equalizer: on") }
                 Spacer(Modifier.height(8.dp))
@@ -376,7 +439,8 @@ private fun DeviceList() {
                         Store.setBalance(ctx, d.address, 0)
                         Store.setLimiter(ctx, d.address, false)
                         Store.setGuard(ctx, d.address, 0f)
-                        dirtyDb = false; on = true; limit = 100f; callLimit = 100f; balance = 0f; limiter = false; guardOn = false; guardLevel = -12f
+                        Store.setSpeedOn(ctx, d.address, false)
+                        dirtyDb = false; on = true; limit = 100f; callLimit = 100f; balance = 0f; limiter = false; guardOn = false; guardLevel = -12f; speedOn = false; speedBoost = 30f; speedFull = 100f
                         values[d.address] = 0f
                         attOn[d.address] = true
                         selected = null
