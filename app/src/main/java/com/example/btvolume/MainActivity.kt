@@ -212,7 +212,11 @@ private fun DeviceList() {
             var on by remember(d.address) { mutableStateOf(attOn[d.address] ?: true) }
             var limit by remember(d.address) { mutableStateOf(Store.getLimit(ctx, d.address).toFloat()) }
             var balance by remember(d.address) { mutableStateOf(Store.getBalance(ctx, d.address).toFloat()) }
+            var callLimit by remember(d.address) { mutableStateOf(Store.getCallLimit(ctx, d.address).toFloat()) }
             var limiter by remember(d.address) { mutableStateOf(Store.getLimiter(ctx, d.address)) }
+            val g0 = remember(d.address) { Store.getGuard(ctx, d.address) }
+            var guardOn by remember(d.address) { mutableStateOf(g0 != 0f) }
+            var guardLevel by remember(d.address) { mutableStateOf(if (g0 != 0f) g0 else -12f) }
             var dirtyDb by remember(d.address) { mutableStateOf(false) }
             var showEq by remember(d.address) { mutableStateOf(false) }
             val eqFlat = remember(d.address, showEq) { Store.getEq(ctx, d.address).all { it.gain == 0f } }
@@ -225,11 +229,15 @@ private fun DeviceList() {
                 if (dirtyDb && db != Store.get(ctx, d.address)) { Store.set(ctx, d.address, db); values[d.address] = db }
                 val lim = limit.toInt()
                 if (lim != Store.getLimit(ctx, d.address)) Store.setLimit(ctx, d.address, lim)
+                val cl = callLimit.roundToInt()
+                if (cl != Store.getCallLimit(ctx, d.address)) Store.setCallLimit(ctx, d.address, cl)
                 val bal = balance.roundToInt()
                 if (bal != Store.getBalance(ctx, d.address)) Store.setBalance(ctx, d.address, bal)
                 if (limiter != Store.getLimiter(ctx, d.address)) Store.setLimiter(ctx, d.address, limiter)
+                val g = if (guardOn) guardLevel else 0f
+                if (g != Store.getGuard(ctx, d.address)) Store.setGuard(ctx, d.address, g)
             }
-            LaunchedEffect(db, on, limit, balance, limiter) { delay(250); commit() }
+            LaunchedEffect(db, on, limit, callLimit, balance, limiter, guardOn, guardLevel) { delay(250); commit() }
             DisposableEffect(d.address) { onDispose { commit() } }
 
             Column(
@@ -274,6 +282,24 @@ private fun DeviceList() {
                 Spacer(Modifier.height(20.dp))
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                     Column {
+                        Text("Call volume limit", color = Ink, fontWeight = FontWeight.Medium)
+                        Text("Lowers call volume when it goes above this", color = Slate, fontSize = 13.sp)
+                    }
+                    Text(
+                        if (callLimit >= 100f) "Off" else "${callLimit.roundToInt()}%",
+                        fontSize = 22.sp, fontWeight = FontWeight.Light,
+                        color = if (callLimit >= 100f) Slate else Ultra
+                    )
+                }
+                Slider(
+                    value = callLimit,
+                    onValueChange = { if (it != callLimit) { callLimit = it; haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) } },
+                    valueRange = 10f..100f,
+                    steps = 17
+                )
+                Spacer(Modifier.height(20.dp))
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Column {
                         Text("Balance", color = Ink, fontWeight = FontWeight.Medium)
                         Text("Left and right volume", color = Slate, fontSize = 13.sp)
                     }
@@ -306,6 +332,34 @@ private fun DeviceList() {
                     Spacer(Modifier.width(8.dp))
                     Switch(checked = limiter, onCheckedChange = { limiter = it })
                 }
+                Spacer(Modifier.height(20.dp))
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("Loud sound guard", color = Ink, fontWeight = FontWeight.Medium)
+                        Text("Gently lowers loud sounds from the phone, such as horns or alerts", color = Slate, fontSize = 13.sp)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Switch(checked = guardOn, onCheckedChange = { guardOn = it })
+                }
+                if (guardOn) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Level", color = Slate, fontSize = 13.sp)
+                        Text("${guardLevel.roundToInt()} dB", color = Ultra, fontSize = 13.sp)
+                    }
+                    Slider(
+                        value = guardLevel,
+                        onValueChange = {
+                            val v = it.roundToInt().toFloat()
+                            if (v != guardLevel) { guardLevel = v; haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove) }
+                        },
+                        valueRange = -24f..-6f,
+                        steps = 5
+                    )
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text("Stronger", color = Slate, fontSize = 13.sp)
+                        Text("Lighter", color = Slate, fontSize = 13.sp)
+                    }
+                }
                 Spacer(Modifier.height(12.dp))
                 OutlinedButton(onClick = { showEq = true }) { Text(if (eqFlat) "Equalizer" else "Equalizer: on") }
                 Spacer(Modifier.height(8.dp))
@@ -318,9 +372,11 @@ private fun DeviceList() {
                         Store.set(ctx, d.address, 0f)
                         Store.setAttOn(ctx, d.address, true)
                         Store.setLimit(ctx, d.address, 100)
+                        Store.setCallLimit(ctx, d.address, 100)
                         Store.setBalance(ctx, d.address, 0)
                         Store.setLimiter(ctx, d.address, false)
-                        dirtyDb = false; on = true; limit = 100f; balance = 0f; limiter = false
+                        Store.setGuard(ctx, d.address, 0f)
+                        dirtyDb = false; on = true; limit = 100f; callLimit = 100f; balance = 0f; limiter = false; guardOn = false; guardLevel = -12f
                         values[d.address] = 0f
                         attOn[d.address] = true
                         selected = null

@@ -58,6 +58,23 @@ object Store {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(address + "_limiter", on).apply()
     }
 
+    /** Loud sound guard threshold in dB (-24..-6). 0 means off. */
+    fun getGuard(ctx: Context, address: String): Float =
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getFloat(address + "_guard", 0f)
+
+    fun setGuard(ctx: Context, address: String, db: Float) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putFloat(address + "_guard", if (db == 0f) 0f else db.coerceIn(-24f, -6f)).apply()
+    }
+
+    /** Maximum phone-call volume in percent (10..100). 100 means no limit. */
+    fun getCallLimit(ctx: Context, address: String): Int =
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getInt(address + "_calllimit", 100)
+
+    fun setCallLimit(ctx: Context, address: String, pct: Int) {
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putInt(address + "_calllimit", pct.coerceIn(10, 100)).apply()
+    }
+
     fun getEq(ctx: Context, address: String): List<Band> {
         val raw = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(address + "_eq10", null)
             ?: return flat()
@@ -140,28 +157,43 @@ object GainEngine {
         handler.post(r)
     }
 
-    private fun setLimiter(p: DynamicsProcessing, on: Boolean) {
-        // Catches peaks above -1 dB quickly (1 ms), lets go slowly (60 ms), strong ratio.
-        p.setLimiterAllChannelsTo(DynamicsProcessing.Limiter(true, on, 0, 1f, 60f, 10f, -1f, 0f))
+    /** Safety net: catches only extreme peaks just below full scale, so it never sounds like a mute. */
+    private fun setLimiter(p: DynamicsProcessing, antiClip: Boolean, guard: Float) {
+        p.setLimiterAllChannelsTo(
+            DynamicsProcessing.Limiter(true, antiClip || guard < 0f, 0, 1f, 60f, 10f, -1f, 0f)
+        )
     }
 
-    fun apply(db: Float, eq: List<Band>, balance: Int, limiter: Boolean): Boolean {
+    /**
+     * Loud sound guard: a gentle full-range compressor with a wide soft knee, so reduction fades in
+     * gradually before the threshold instead of switching on. Ratio 4:1, attack 10 ms, release 500 ms.
+     */
+    private fun setMbcGuard(p: DynamicsProcessing, guard: Float) {
+        val on = guard < 0f
+        p.setMbcBandAllChannelsTo(
+            0,
+            DynamicsProcessing.MbcBand(on, 20000f, 10f, 500f, 4f, if (on) guard else 0f, 12f, -90f, 1f, 0f, 0f)
+        )
+    }
+
+    fun apply(db: Float, eq: List<Band>, balance: Int, limiter: Boolean, guard: Float): Boolean {
         val (bl, br) = balanceDb(balance)
         val tl = db + bl
         val tr = db + br
         val existing = dp
         if (existing == null) {
-            if (db == 0f && balance == 0 && !limiter && eq.all { it.gain == 0f }) return true
+            if (db == 0f && balance == 0 && !limiter && guard == 0f && eq.all { it.gain == 0f }) return true
             return try {
                 val cfg = DynamicsProcessing.Config.Builder(
                     DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
-                    2, true, 10, false, 0, false, 0, true
+                    2, true, 10, true, 1, false, 0, true
                 ).build()
                 val p = DynamicsProcessing(0, 0, cfg)
                 p.setInputGainbyChannel(0, tl)
                 p.setInputGainbyChannel(1, tr)
                 setBands(p, eq)
-                setLimiter(p, limiter)
+                setLimiter(p, limiter, guard)
+                setMbcGuard(p, guard)
                 p.enabled = true
                 dp = p
                 curL = tl
@@ -173,7 +205,8 @@ object GainEngine {
         }
         return try {
             setBands(existing, eq)
-            setLimiter(existing, limiter)
+            setLimiter(existing, limiter, guard)
+            setMbcGuard(existing, guard)
             rampTo(existing, tl, tr)
             true
         } catch (e: Throwable) {

@@ -27,19 +27,27 @@ class BtVolumeService : Service() {
 
     private val volumeReceiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
-            if (i.getIntExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", -1) == AudioManager.STREAM_MUSIC) enforceLimit()
+            val type = i.getIntExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", -1)
+            // 6 is the Bluetooth call (SCO) volume stream.
+            if (type == AudioManager.STREAM_MUSIC || type == AudioManager.STREAM_VOICE_CALL || type == 6) enforceLimit()
         }
     }
 
     /** If the system volume is above this device's limit, bring it straight back down. */
     private fun enforceLimit() {
         val dev = Bt.connected(am).firstOrNull() ?: return
-        val pct = Store.getLimit(this, dev.address)
+        clampStream(AudioManager.STREAM_MUSIC, Store.getLimit(this, dev.address))
+        clampStream(AudioManager.STREAM_VOICE_CALL, Store.getCallLimit(this, dev.address))
+    }
+
+    private fun clampStream(stream: Int, pct: Int) {
         if (pct >= 100) return
-        val max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
-        val cap = maxOf(1, (max * pct / 100f).roundToInt())
-        if (am.getStreamVolume(AudioManager.STREAM_MUSIC) > cap) {
-            am.setStreamVolume(AudioManager.STREAM_MUSIC, cap, 0)
+        try {
+            val max = am.getStreamMaxVolume(stream)
+            val cap = maxOf(1, (max * pct / 100f).roundToInt())
+            if (am.getStreamVolume(stream) > cap) am.setStreamVolume(stream, cap, 0)
+        } catch (_: Throwable) {
+            // Some phones refuse to change the call volume at certain moments; try again on the next change.
         }
     }
 
@@ -85,13 +93,14 @@ class BtVolumeService : Service() {
             val flat = eq.all { it.gain == 0f }
             val bal = Store.getBalance(this, dev.address)
             val lim = Store.getLimiter(this, dev.address)
-            val ok = GainEngine.apply(db, eq, bal, lim)
+            val guard = Store.getGuard(this, dev.address)
+            val ok = GainEngine.apply(db, eq, bal, lim, guard)
             val name = dev.productName ?: dev.address
             when {
                 !ok -> "$name: your phone blocked the volume effect"
-                db == 0f && flat && bal == 0 && !lim -> "$name: no changes"
+                db == 0f && flat && bal == 0 && !lim && guard == 0f -> "$name: no changes"
                 else -> "$name: ${"%.1f".format(db)} dB" + (if (flat) "" else ", EQ on") +
-                    (if (bal == 0) "" else ", balance ${if (bal < 0) "L" else "R"} ${kotlin.math.abs(bal)}%") + (if (lim) ", limiter" else "")
+                    (if (bal == 0) "" else ", balance ${if (bal < 0) "L" else "R"} ${kotlin.math.abs(bal)}%") + (if (lim) ", limiter" else "") + (if (guard != 0f) ", guard" else "")
             }
         }
         getSystemService(NotificationManager::class.java).notify(ID, notification(text))
